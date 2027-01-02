@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Excalidraw Viewer</title>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@excalidraw/excalidraw@0.17.6/dist/excalidraw.production.min.js"></script>
+<style>
+  :root {
+    --bg: #121212;
+    --fg: #eeeeee;
+    --panel: #222222;
+    color-scheme: dark;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overflow: hidden;
+  }
+  #root {
+    width: 100%;
+    height: 100%;
+  }
+  .drop-zone {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 16px;
+    z-index: 10;
+    background: var(--bg);
+  }
+  .drop-zone input[type="file"] {
+    display: none;
+  }
+  .drop-zone label {
+    padding: 12px 24px;
+    background: var(--panel);
+    border: 1px solid #888;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 15px;
+  }
+  .drop-zone label:hover {
+    opacity: 0.85;
+  }
+  .drop-zone p {
+    opacity: 0.6;
+    font-size: 13px;
+  }
+  .hint {
+    position: fixed;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 12px;
+    opacity: 0.5;
+    z-index: 20;
+    pointer-events: none;
+  }
+  .change-file-btn {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    z-index: 30;
+    padding: 8px 14px;
+    background: var(--panel);
+    color: var(--fg);
+    border: 1px solid #555;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .change-file-btn:hover {
+    opacity: 0.85;
+  }
+  .minimap {
+    position: fixed;
+    bottom: 36px;
+    left: 12px;
+    width: 180px;
+    height: 130px;
+    background: rgba(30, 30, 30, 0.85);
+    border: 1px solid #555;
+    border-radius: 6px;
+    z-index: 20;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  /* Hide Excalidraw's own UI chrome so it behaves as a pure canvas viewer */
+  .excalidraw .App-menu,
+  .excalidraw .App-toolbar,
+  .excalidraw .scroll-back-to-content,
+  .excalidraw .layer-ui__wrapper__top-right,
+  .excalidraw .Stats,
+  .excalidraw .footer-center,
+  .excalidraw .layer-ui__wrapper__footer-left,
+  .excalidraw .zoom-actions {
+    display: none !important;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div class="hint" id="hint">Scroll to pan • Ctrl/⌘ + Scroll (or pinch) to zoom • Middle-click drag to pan</div>
+
+<script type="text/javascript">
+const { useState, useCallback, useEffect, useRef } = React;
+const { createElement: h } = React;
+const { Excalidraw } = ExcalidrawLib;
+
+const DEFAULT_FILE_SRC = "./Networking-Crazy.excalidraw";
+
+function App() {
+  const [sceneData, setSceneData] = useState(null);
+  const [error, setError] = useState(null);
+  const [loadingDefault, setLoadingDefault] = useState(!!DEFAULT_FILE_SRC);
+  const excalidrawAPIRef = useRef(null);
+
+  const [minimapData, setMinimapData] = useState(null);
+  const reopenInputRef = useRef(null);
+
+  const loadFromObject = useCallback((obj) => {
+    try {
+      setSceneData({
+        elements: obj.elements || [],
+        appState: {
+          viewBackgroundColor: (obj.appState && obj.appState.viewBackgroundColor) || "#121212",
+          theme: "dark",
+        },
+        files: obj.files || {},
+      });
+      setMinimapData(null);
+      setError(null);
+    } catch (e) {
+      setError("Could not parse this file as a valid .excalidraw scene.");
+    }
+  }, []);
+
+  const handleFile = useCallback((file) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const obj = JSON.parse(e.target.result);
+        loadFromObject(obj);
+      } catch (err) {
+        setError("That file isn't valid JSON / a valid .excalidraw file.");
+      }
+    };
+    reader.readAsText(file);
+  }, [loadFromObject]);
+
+  const onInputChange = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) handleFile(file);
+    e.target.value = ""; // allow re-selecting the same file name later
+  };
+
+  useEffect(() => {
+    if (!DEFAULT_FILE_SRC) return;
+    fetch(DEFAULT_FILE_SRC)
+      .then((res) => {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then((obj) => {
+        loadFromObject(obj);
+      })
+      .catch((err) => {
+        setError("Couldn't auto-load " + DEFAULT_FILE_SRC + " (" + err.message + "). Pick a file instead.");
+      })
+      .finally(() => setLoadingDefault(false));
+  }, [loadFromObject]);
+
+  useEffect(() => {
+    const onDrop = (e) => {
+      e.preventDefault();
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleFile(file);
+    };
+    const onDragOver = (e) => e.preventDefault();
+    window.addEventListener("drop", onDrop);
+    window.addEventListener("dragover", onDragOver);
+    return () => {
+      window.removeEventListener("drop", onDrop);
+      window.removeEventListener("dragover", onDragOver);
+    };
+  }, [handleFile]);
+
+  // Middle-mouse-button drag panning (Excalidraw's view mode doesn't
+  // bind this itself, so we drive scrollX/scrollY manually).
+  useEffect(() => {
+    let panning = false;
+    let lastX = 0, lastY = 0;
+    let startScrollX = 0, startScrollY = 0;
+
+    const onPointerDown = (e) => {
+      if (e.button !== 1) return;
+      const api = excalidrawAPIRef.current;
+      if (!api) return;
+      e.preventDefault();
+      panning = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      const appState = api.getAppState();
+      startScrollX = appState.scrollX;
+      startScrollY = appState.scrollY;
+      document.body.style.cursor = "grabbing";
+    };
+
+    const onPointerMove = (e) => {
+      if (!panning) return;
+      const api = excalidrawAPIRef.current;
+      if (!api) return;
+      const zoom = api.getAppState().zoom.value;
+      const dx = (e.clientX - lastX) / zoom;
+      const dy = (e.clientY - lastY) / zoom;
+      api.updateScene({
+        appState: {
+          scrollX: startScrollX + dx,
+          scrollY: startScrollY + dy,
+        },
+      });
+    };
+
+    const onPointerUp = (e) => {
+      if (e.button !== 1) return;
+      panning = false;
+      document.body.style.cursor = "";
+    };
+
+    // Stop the browser's native middle-click autoscroll icon from appearing
+    const onAuxClick = (e) => { if (e.button === 1) e.preventDefault(); };
+    const onMouseDownGlobal = (e) => { if (e.button === 1) e.preventDefault(); };
+
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("auxclick", onAuxClick);
+    window.addEventListener("mousedown", onMouseDownGlobal);
+
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("auxclick", onAuxClick);
+      window.removeEventListener("mousedown", onMouseDownGlobal);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sceneData && excalidrawAPIRef.current) {
+      // Fit the view to the loaded content once it's mounted
+      setTimeout(() => {
+        try {
+          excalidrawAPIRef.current.scrollToContent(sceneData.elements, { fitToContent: true });
+        } catch (e) {}
+      }, 50);
+    }
+  }, [sceneData]);
+
+  // Poll the Excalidraw API for the minimap instead of relying on onChange,
+  // which keeps this working across Excalidraw versions/signatures.
+  useEffect(() => {
+    if (!sceneData) return;
+    const interval = setInterval(() => {
+      const api = excalidrawAPIRef.current;
+      if (!api) return;
+      try {
+        const elements = api.getSceneElements();
+        const appState = api.getAppState();
+        setMinimapData({ elements, appState });
+      } catch (e) {}
+    }, 200);
+    return () => clearInterval(interval);
+  }, [sceneData]);
+
+  if (!sceneData) {
+    if (loadingDefault) {
+      return h("div", { className: "drop-zone" }, h("p", null, "Loading " + DEFAULT_FILE_SRC + "…"));
+    }
+    return h("div", { className: "drop-zone" },
+      h("p", null, error || "Load an .excalidraw file to view it"),
+      h("label", { htmlFor: "file-input" }, "Choose .excalidraw file"),
+      h("input", {
+        id: "file-input",
+        type: "file",
+        accept: ".excalidraw,application/json",
+        onChange: (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (file) handleFile(file);
+        },
+      }),
+      h("p", null, "...or drag and drop it anywhere on this page")
+    );
+  }
+
+  return h(React.Fragment, null,
+    h(Excalidraw, {
+      initialData: sceneData,
+      viewModeEnabled: true,
+      zenModeEnabled: true,
+      excalidrawAPI: (api) => { excalidrawAPIRef.current = api; },
+      UIOptions: {
+        canvasActions: {
+          changeViewBackgroundColor: false,
+          clearCanvas: false,
+          export: false,
+          loadScene: false,
+          saveToActiveFile: false,
+          toggleTheme: false,
+          saveAsImage: false,
+        },
+      },
+    }),
+    h("button", {
+      className: "change-file-btn",
+      onClick: () => reopenInputRef.current && reopenInputRef.current.click(),
+    }, "Open file…"),
+    h("input", {
+      ref: reopenInputRef,
+      type: "file",
+      accept: ".excalidraw,application/json",
+      style: { display: "none" },
+      onChange: onInputChange,
+    }),
+    h(Minimap, { data: minimapData, excalidrawAPIRef })
+  );
+}
+
+function Minimap({ data, excalidrawAPIRef }) {
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !data || !data.elements || data.elements.length === 0) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const els = data.elements.filter((el) => !el.isDeleted);
+    if (els.length === 0) return;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    els.forEach((el) => {
+      minX = Math.min(minX, el.x);
+      minY = Math.min(minY, el.y);
+      maxX = Math.max(maxX, el.x + el.width);
+      maxY = Math.max(maxY, el.y + el.height);
+    });
+    const sceneW = Math.max(1, maxX - minX);
+    const sceneH = Math.max(1, maxY - minY);
+    const pad = 8;
+    const scale = Math.min((W - pad * 2) / sceneW, (H - pad * 2) / sceneH);
+    const offX = pad + (W - pad * 2 - sceneW * scale) / 2;
+    const offY = pad + (H - pad * 2 - sceneH * scale) / 2;
+
+    const toCanvas = (x, y) => [offX + (x - minX) * scale, offY + (y - minY) * scale];
+
+    // draw elements as simple rects
+    ctx.fillStyle = "rgba(200, 200, 200, 0.6)";
+    els.forEach((el) => {
+      const [x, y] = toCanvas(el.x, el.y);
+      ctx.fillRect(x, y, Math.max(1, el.width * scale), Math.max(1, el.height * scale));
+    });
+
+    // draw current viewport rectangle
+    const appState = data.appState;
+    if (appState) {
+      const zoom = appState.zoom ? appState.zoom.value : 1;
+      const vpWidth = (appState.width || window.innerWidth) / zoom;
+      const vpHeight = (appState.height || window.innerHeight) / zoom;
+      const vpX = -appState.scrollX;
+      const vpY = -appState.scrollY;
+      const [x, y] = toCanvas(vpX, vpY);
+      ctx.strokeStyle = "#4da3ff";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x, y, vpWidth * scale, vpHeight * scale);
+    }
+
+    canvas._sceneBounds = { minX, minY, scale, offX, offY };
+  }, [data]);
+
+  const onClick = (e) => {
+    const api = excalidrawAPIRef.current;
+    const canvas = canvasRef.current;
+    if (!api || !canvas || !canvas._sceneBounds || !data || !data.appState) return;
+    const rect = canvas.getBoundingClientRect();
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
+    const { minX, minY, scale, offX, offY } = canvas._sceneBounds;
+    const worldX = minX + (clickX - offX) / scale;
+    const worldY = minY + (clickY - offY) / scale;
+    const zoom = data.appState.zoom ? data.appState.zoom.value : 1;
+    const vpWidth = (data.appState.width || window.innerWidth) / zoom;
+    const vpHeight = (data.appState.height || window.innerHeight) / zoom;
+    api.updateScene({
+      appState: {
+        scrollX: -(worldX - vpWidth / 2),
+        scrollY: -(worldY - vpHeight / 2),
+      },
+    });
+  };
+
+  return h("canvas", {
+    ref: canvasRef,
+    className: "minimap",
+    width: 180,
+    height: 130,
+    onClick,
+  });
+}
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return h("div", { className: "drop-zone" },
+        h("p", null, "Something went wrong: " + (this.state.error.message || String(this.state.error))),
+        h("p", null, "Try reloading the page.")
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(h(ErrorBoundary, null, h(App)));
+</script>
+</body>
+</html>
